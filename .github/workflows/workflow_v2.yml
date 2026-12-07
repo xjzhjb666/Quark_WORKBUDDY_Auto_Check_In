@@ -1,0 +1,51 @@
+﻿name: 夸克网盘每日签到 v2
+
+on:
+  schedule:
+    - cron: "0 1 * * *"   # 北京时间 09:00
+    - cron: "0 5 * * *"   # 北京时间 13:00 兜底
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quark-signin-v2-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  sign-in:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 随机延迟
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            max_delay=10
+          else
+            max_delay=60
+          fi
+          delay=$((RANDOM % (max_delay + 1)))
+          echo "延迟 ${delay}s 开始..."
+          sleep "$delay"
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 执行签到
+        env:
+          COOKIE_QUARK:  ${{ secrets.COOKIE_QUARK }}
+          SERVER_CHAN:   ${{ secrets.SERVER_CHAN }}
+          PUSHPLUS:      ${{ secrets.PUSHPLUS }}
+          PUSH_ONLY_FAIL:   ${{ secrets.PUSH_ONLY_FAIL }}
+        run: python checkIn_Quark_v2.py
+
+      - name: 显示 Job Summary
+        if: always()
+        run: echo "签到报告已生成在 Job Summary 👆"
