@@ -1,4 +1,4 @@
-"""夸克网盘每日签到 v2 - 合并版
+﻿"""夸克网盘每日签到 v2 - 合并版
   - 兼容 Liu8Can 的 COOKIE_QUARK 格式
   - 原生支持 GitHub Actions Job Summary（网页直接看报告）
   - 可选推送：Server酱 / 邮件 / 钉钉 / PushPlus
@@ -215,8 +215,9 @@ def push(msg: str) -> None:
     if sckey:
         try:
             url = f"https://sctapi.ftqq.com/{sckey}.send"
-            data = urllib.parse.urlencode({"title": "夸克签到", "desp": msg}).encode()
-            urllib.request.urlopen(urllib.request.Request(url, data=data), context=CTXP, timeout=10)
+            data = urllib.parse.urlencode({"title": "夸克签到", "desp": msg}, encoding="utf-8").encode("utf-8")
+            req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/x-www-form-urlencoded"})
+            urllib.request.urlopen(req, context=CTXP, timeout=10)
             print("[push] Server酱 发送成功")
         except Exception as e:
             print(f"[push] Server酱 失败: {e}")
@@ -289,9 +290,11 @@ def main() -> int:
     # GitHub Summary
     write_summary(results, ok, fail)
 
-    # 推送（只在有失败时或每日固定）
-    should_push = (ok < len(results)) or os.environ.get("PUSH_ALWAYS", "0") == "1"
-    if should_push and (os.environ.get("SERVER_CHAN") or os.environ.get("PUSHPLUS")):
+    # 推送（默认每次都推；配 PUSH_ONLY_FAIL=1 则只在失败时推）
+    only_fail = os.environ.get("PUSH_ONLY_FAIL", "0") == "1"
+    has_push_cfg = os.environ.get("SERVER_CHAN") or os.environ.get("PUSHPLUS")
+    should_push = has_push_cfg and ((ok < len(results)) or not only_fail)
+    if should_push:
         push(text.replace("=", "-"))
 
     return 0 if fail == 0 else 1
