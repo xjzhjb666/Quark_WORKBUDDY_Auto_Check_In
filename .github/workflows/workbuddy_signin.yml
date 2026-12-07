@@ -153,7 +153,7 @@ jobs:
       - name: Push result to WeChat
         if: always()
         env:
-          WECHAT_SENDKEY: ${{ secrets.WECHAT_SENDKEY }}
+          SERVER_CHAN: ${{ secrets.SERVER_CHAN }}
           WECHAT_WEBHOOK: ${{ secrets.WECHAT_WEBHOOK }}
         run: |
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
@@ -217,7 +217,7 @@ jobs:
               with urllib.request.urlopen(req, timeout=15) as resp:
                   return resp.getcode(), resp.read().decode("utf-8", "replace")
 
-          sendkey = os.environ.get("WECHAT_SENDKEY", "").strip()
+          sendkey = os.environ.get("SERVER_CHAN", "").strip()
           if sendkey:
               try:
                   url = f"https://sctapi.ftqq.com/{sendkey}.send"
@@ -237,7 +237,7 @@ jobs:
                   print(f"> 企业微信推送失败：{e}")
 
           if not sendkey and not webhook:
-              print("> 未配置 WECHAT_SENDKEY 或 WECHAT_WEBHOOK，跳过推送。")
+              print("> 未配置 SERVER_CHAN 或 WECHAT_WEBHOOK，跳过推送。")
           PY
 
       - name: Upload result
