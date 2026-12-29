@@ -201,3 +201,15 @@ python -m unittest discover -s tests -v
 - **保活分支 `heartbeat`**：独立孤儿分支，每月一条空提交，不改动 `main`。
 
 本项目仅供学习交流，请勿用于非法用途。基于 [Liu8Can/Quark_Auot_Check_In](https://github.com/Liu8Can/Quark_Auot_Check_In) 修改而来，采用 MIT License。
+
+---
+
+## 🔄 变更历史
+
+| 版本 | 日期 | 说明 |
+|------|------|------|
+| v2.3 | 2026-12-29 | 合并夸克 + WorkBuddy 为单次推送；新增 `PUSH_ONLY_FAIL` 失败推送控制；修复连签进度与累计容量显示不一致、推送容量字节未格式化；精简 README 并补全详细抓包说明；清理仓库多余旧文件 |
+| v2.2 | 2026-12-19 | 整合 WorkBuddy 签到 + 派猫猫旅行；`WORKBUDDY_ACCOUNTS.md` 内容合并进 README；保活工作流改为每月独立运行 |
+| v2.1 | 2026-12-07 | 零依赖（纯 urllib）、GitHub Job Summary 网页报告、Server酱/PushPlus 推送、北京时间输出、POST 网络失败自动复查 |
+| v2.0 | 2026-12-06 | 初始合并：保留原版核心逻辑，新增网页报告与推送通道 |
+| v1   | —    | Liu8Can 原版（依赖 requests，UTC 输出，无网页报告，无推送） |
