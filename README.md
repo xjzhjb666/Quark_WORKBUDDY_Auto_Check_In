@@ -45,29 +45,74 @@ Fork 后进入 **Actions** 页面，如果 GitHub 提示工作流未启用，点
 
 ## 🦀 夸克网盘签到（checkIn_Quark.py）
 
-### 获取签到参数
+### 获取签到参数（详细抓包教程）
 
-在已登录夸克 App 的设备上抓包，找到请求：
+> **新版夸克 App 抓包说明**
+>
+> 近期版本的夸克 App 在部分 Android 环境下对 HTTPS 证书校验较严格。仅安装普通「用户 CA 证书」时，可能无法正常解密夸克的 HTTPS 请求。实体手机通常需要 Root 后将抓包 CA 安装为**系统证书**，配置相对麻烦。
+>
+> 因此目前更推荐使用 **MuMu 模拟器 + Root + ProxyPin 系统证书**完成抓包，不需要 Root 自己的实体手机。
 
+#### 推荐方案：MuMu 模拟器 + ProxyPin
+
+- [MuMu 模拟器官网](https://mumu.163.com/)
+- [ProxyPin 官方 GitHub](https://github.com/wanghongenpin/proxypin)
+
+操作步骤：
+
+1. 安装并启动 **MuMu 模拟器**。
+2. 在 MuMu 设置中开启 **Root 权限**。
+3. 在模拟器中安装 **夸克 App** 和 **ProxyPin**。
+4. 打开 ProxyPin，按照提示安装 HTTPS 抓包证书。
+5. 将 ProxyPin 的 CA 证书安装为 Android **系统证书**，而不仅是普通用户证书。
+6. 启动 ProxyPin 的 HTTPS 抓包，然后打开夸克 App。
+7. 进入夸克网盘的**签到 / 领空间**页面。
+8. 回到 ProxyPin，搜索请求域名：
+
+```text
+drive-m.quark.cn
 ```
-https://drive-m.quark.cn/1/clouddrive/capacity/growth/sign?...&kps=xxx&sign=xxx&vcode=xxx
+
+重点找到类似下面的请求：
+
+```text
+https://drive-m.quark.cn/1/clouddrive/act/growth/reward?...
 ```
 
-从 URL query 中复制 `kps`、`sign`、`vcode` 三个参数。
+（旧版 App 可能是 `https://drive-m.quark.cn/1/clouddrive/capacity/growth/sign?...&kps=xxx&sign=xxx&vcode=xxx`，两种都兼容。）
 
-推荐配置格式（多账号用 `&&` 或换行分隔）：
+9. 复制该请求的**完整 Request URL**。
+
+新版 URL 通常会包含较多参数，例如 `device_model`、`mt`、`ut`、`ds`、`xs`、`kps`、`sign`、`vcode` 等。本项目会从完整 URL 中自动解析签到所需的核心参数 `kps`、`sign`、`vcode`，因此**不需要手动拆解新版 URL**。
+
+> **请原样复制完整 URL。** 不要手动修改其中的 `+`、`=`、`%xx` 等字符。新版参数中可能包含字面量 `+`，当前版本已经兼容这种格式。
+
+#### 配置格式
+
+推荐直接填完整抓包 URL（多账号用 `&&` 或换行分隔）：
+
+```text
+user=我的夸克账号; url=https://drive-m.quark.cn/1/clouddrive/act/growth/reward?...;
+```
+
+旧格式仍然兼容，也可以手动拆出三个参数：
 
 ```text
 user=我的夸克账号; kps=<你的kps>; sign=<你的sign>; vcode=<你的vcode>
 ```
 
-或直接填完整抓包 URL：
+将上述内容粘贴到 GitHub Secret `COOKIE_QUARK`。多账号示例（换行或 `&&` 分隔）：
 
 ```text
-user=我的夸克账号; url=https://drive-m.quark.cn/1/clouddrive/capacity/growth/sign?pr=ucpro&fr=android&kps=...&sign=...&vcode=...
+user=账号一; url=https://drive-m.quark.cn/...;
+user=账号二; url=https://drive-m.quark.cn/...;
 ```
 
-将上述内容粘贴到 GitHub Secret `COOKIE_QUARK`。
+#### 如果抓不到夸克请求
+
+如果出现：ProxyPin 能抓到其他 App 但看不到夸克请求、打开夸克后网络异常、ProxyPin 显示 SSL / TLS / Certificate 错误、安装普通用户证书后仍无法解密 HTTPS 请求——优先检查 ProxyPin CA 是否已安装为**系统证书**。如果实体手机没有 Root，建议直接使用上面的 **MuMu + Root + ProxyPin** 方案。
+
+> `kps`、`sign`、`vcode` 以及完整抓包 URL 都属于敏感账号凭证。不要提交到代码、Issue 或公开截图中，只应保存到自己仓库的 GitHub Actions Secret `COOKIE_QUARK`。如果怀疑凭证已经泄露，请重新获取参数并及时更新 Secret。
 
 ### 工作流说明
 
