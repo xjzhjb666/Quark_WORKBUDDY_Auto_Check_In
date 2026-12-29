@@ -138,10 +138,16 @@ def do_sign(acct: dict) -> dict:
         # 二次确认（拿到最新进度）
         time.sleep(0.5)
         info2 = call("GET", INFO_URL, params)
-        cs2 = (info2.get("data") or {}).get("cap_sign", {})
+        d2 = info2.get("data") or {}
+        cs2 = d2.get("cap_sign", {})
         new_p = cs2.get("sign_progress", result["data"]["progress"] + 1)
+        result["data"]["progress"] = new_p
+        result["data"]["target"] = cs2.get("sign_target", result["data"]["target"])
+        result["data"]["accumulated"] = (d2.get("cap_composition") or {}).get("sign_reward", result["data"]["accumulated"])
+        if d2.get("total_capacity"):
+            result["data"]["total"] = d2["total_capacity"]
         result["ok"] = True
-        result["msg"] = f"签到成功 +{fb(reward)}，连签({new_p}/{cs2.get('sign_target', 7)})"
+        result["msg"] = f"签到成功 +{fb(reward)}，连签({new_p}/{result['data']['target']})"
 
     elif sign_res.get("network_err"):
         # POST 网络/超时失败 —— 复查 GET，防止"其实已经签上了"
