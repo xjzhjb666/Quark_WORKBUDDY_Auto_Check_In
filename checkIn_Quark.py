@@ -1,280 +1,307 @@
-"""Quark cloud-drive daily sign-in.
-
-The script accepts one or more account entries from ``COOKIE_QUARK``. Accounts
-may be separated by a newline or ``&&``. Both the legacy kps/sign/vcode format
-and the newer captured-URL format are supported.
+"""夸克网盘每日签到 - 零依赖版
+  - 兼容 Liu8Can 的 COOKIE_QUARK 格式
+  - 原生支持 GitHub Actions Job Summary（网页直接看报告）
+  - 可选推送：Server酱 / PushPlus
+  - 纯 urllib，零第三方依赖
 """
-
 from __future__ import annotations
 
-import os
-import random
-import re
-import sys
-import time
-from typing import Callable
+import json, os, re, ssl, sys, io, time, random
+import urllib.parse, urllib.request, urllib.error
 from urllib.parse import unquote, urlparse
 
-import requests
+# ===== 强制 UTF-8 =====
+sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
+
+from datetime import datetime, timezone, timedelta
+
+# ===== API 常量 =====
+INFO_URL  = "https://drive-m.quark.cn/1/clouddrive/capacity/growth/info"
+SIGN_URL  = "https://drive-m.quark.cn/1/clouddrive/capacity/growth/sign"
+REQUIRED  = ("kps", "sign", "vcode")
+UA        = "Mozilla/5.0 (Linux; U; Android 9; zh-CN; Quark/7.14.2.872) AppleWebKit/537.36"
+CTXP      = ssl._create_unverified_context()
+
+# ===== 无 Fallback —— 三元组必须通过环境变量注入 =====
+# 如果没有 COOKIE_QUARK，split_entries 会直接抛 ConfigError
 
 
-INFO_URL = "https://drive-m.quark.cn/1/clouddrive/capacity/growth/info"
-SIGN_URL = "https://drive-m.quark.cn/1/clouddrive/capacity/growth/sign"
-REQUIRED_PARAMS = ("kps", "sign", "vcode")
-
-
-class ConfigError(ValueError):
-    """Raised when COOKIE_QUARK is missing or malformed."""
-
-
-class QuarkAPIError(RuntimeError):
-    """Raised when the Quark API cannot complete a sign-in operation."""
-
-
-def send(title: str, message: str) -> None:
-    """Print a notification-compatible summary."""
-
-    print(f"{title}:\n{message}")
-
-
-def split_account_entries(raw_value: str | None) -> list[str]:
-    """Split COOKIE_QUARK into non-empty account entries."""
-
-    if not raw_value or not raw_value.strip():
-        raise ConfigError("未配置 COOKIE_QUARK，或变量内容为空")
-
-    entries = [entry.strip() for entry in re.split(r"\r?\n|&&", raw_value)]
-    entries = [entry for entry in entries if entry]
-    if not entries:
-        raise ConfigError("COOKIE_QUARK 中没有可用的账号配置")
-    return entries
-
-
-def extract_params(url: str) -> dict[str, str]:
-    """Extract the credentials used by the mobile growth API from a URL."""
-
-    # Quark credentials may contain literal "+" characters.  parse_qs() treats
-    # "+" as a space (application/x-www-form-urlencoded semantics), which
-    # corrupts newer captured URLs.  Split the raw query ourselves and apply
-    # percent-decoding only, preserving literal plus signs exactly as captured.
-    query: dict[str, str] = {}
+# ============================================================
+#  参数解析（兼容 Liu8Can 格式）
+# ============================================================
+def extract_params_from_url(url: str) -> dict:
+    q = {}
     for part in urlparse(url).query.split("&"):
-        if not part:
-            continue
-        key, separator, value = part.partition("=")
-        if not separator:
-            value = ""
-        key = unquote(key)
-        if key not in query:
-            query[key] = unquote(value)
+        if not part: continue
+        k, _, v = part.partition("=")
+        if k not in q: q[k] = unquote(v)
+    return {name: q.get(name, "") for name in REQUIRED}
 
-    return {name: query.get(name, "") for name in REQUIRED_PARAMS}
-
-
-def parse_account(entry: str, index: int) -> dict[str, str]:
-    """Parse and validate one account entry."""
-
-    account: dict[str, str] = {}
+def parse_account(entry: str, idx: int) -> dict:
+    acct = {}
     for field in entry.split(";"):
         field = field.strip()
-        if not field:
-            continue
-        if "=" not in field:
-            raise ConfigError(f"第 {index} 个账号存在无效字段：{field}")
-        key, value = field.split("=", 1)
-        key = key.strip()
-        if not key:
-            raise ConfigError(f"第 {index} 个账号存在空字段名")
-        account[key] = value.strip()
-
-    if "url" in account:
-        for key, value in extract_params(account["url"]).items():
-            account.setdefault(key, value)
-
-    missing = [key for key in REQUIRED_PARAMS if not account.get(key)]
+        if not field or "=" not in field: continue
+        k, v = field.split("=", 1)
+        acct[k.strip()] = v.strip()
+    if "url" in acct:
+        for k, v in extract_params_from_url(acct["url"]).items():
+            acct.setdefault(k, v)
+    missing = [k for k in REQUIRED if not acct.get(k)]
     if missing:
-        raise ConfigError(
-            f"第 {index} 个账号缺少必要参数：{', '.join(missing)}"
+        raise ValueError(f"账号{idx}缺少: {', '.join(missing)}")
+    acct.setdefault("user", f"账号{idx}")
+    return acct
+
+def split_entries(raw: str | None) -> list:
+    if not raw or not raw.strip():
+        raise ValueError(
+            "未配置 COOKIE_QUARK 环境变量\n"
+            "  在 GitHub: Settings → Secrets → Actions 新增名为 COOKIE_QUARK 的 Secret\n"
+            "  在本地: $env:COOKIE_QUARK = 'user=xxx; kps=xxx; sign=xxx; vcode=xxx'\n"
+            "  格式: kps=XXX; sign=XXX; vcode=XXX  或  url=https://drive-m.quark.cn/...?... "
         )
-
-    account.setdefault("user", f"账号{index}")
-    return account
-
-
-def _api_error_message(payload: dict, fallback: str) -> str:
-    message = payload.get("message") or payload.get("msg")
-    code = payload.get("code")
-    if message:
-        return str(message)
-    if code is not None:
-        return f"{fallback}（code={code}）"
-    return fallback
+    entries = [e.strip() for e in re.split(r"\r?\n|&&", raw) if e.strip()]
+    if not entries:
+        raise ValueError("COOKIE_QUARK 为空，至少需要配置一个账号")
+    return [parse_account(e, i+1) for i, e in enumerate(entries)]
 
 
-class Quark:
-    """Small client for Quark's mobile growth endpoints."""
+# ============================================================
+#  Quark API 客户端（含重试）
+# ============================================================
+def fb(b) -> str:
+    for u in ("B","KB","MB","GB","TB","PB"):
+        if b < 1024: return f"{b:.2f} {u}"
+        b /= 1024
+    return f"{b:.2f} PB"
 
-    def __init__(
-        self,
-        account: dict[str, str],
-        session: requests.Session | None = None,
-        timeout: int = 20,
-    ) -> None:
-        self.account = account
-        self.session = session or requests.Session()
-        self.timeout = timeout
+def call(method: str, url: str, params: dict, body: dict | None = None, retries: int = 3) -> dict:
+    """返回 Quark API JSON；网络/超时失败时 code=-1 并标记 network_err=True"""
+    qs = urllib.parse.urlencode(params)
+    full = f"{url}?{qs}"
+    data = json.dumps(body).encode("utf-8") if body else None
+    headers = {"User-Agent": UA, "Content-Type": "application/json"}
+    last_err = None
+    for attempt in range(1, retries+1):
+        try:
+            req = urllib.request.Request(full, data=data, headers=headers, method=method)
+            resp = urllib.request.urlopen(req, context=CTXP, timeout=20)
+            return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", "replace")
+            try: return json.loads(raw)
+            except: last_err = f"HTTP {e.code}: {raw[:200]}"
+        except Exception as e:
+            last_err = str(e)
+        if attempt < retries:
+            time.sleep(2**(attempt-1) + random.uniform(0, 1))
+    return {"code": -1, "message": last_err or "unknown error", "network_err": True}
 
-    @staticmethod
-    def convert_bytes(value: int | float) -> str:
-        units = ("B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB")
-        size = float(value)
-        unit_index = 0
-        while size >= 1024 and unit_index < len(units) - 1:
-            size /= 1024
-            unit_index += 1
-        return f"{size:.2f} {units[unit_index]}"
 
-    def _params(self) -> dict[str, str]:
-        return {
-            "pr": "ucpro",
-            "fr": "android",
-            **{key: self.account[key] for key in REQUIRED_PARAMS},
-        }
+# ============================================================
+#  签到主流程
+# ============================================================
+def do_sign(acct: dict) -> dict:
+    params = {"pr": "ucpro", "fr": "android", "kps": acct["kps"], "sign": acct["sign"], "vcode": acct["vcode"]}
+    result = {"user": acct.get("user", "?"), "ok": False, "msg": "", "data": {}}
 
-    def _request(self, method: str, url: str, **kwargs) -> dict:
-        stage = "查询签到状态" if method == "GET" else "提交签到"
-        attempts = 3 if method == "GET" else 1
-        for attempt in range(1, attempts + 1):
-            started = time.monotonic()
-            try:
-                response = self.session.request(method, url, timeout=self.timeout, **kwargs)
-                response.raise_for_status()
-                payload = response.json()
-                if not isinstance(payload, dict):
-                    raise QuarkAPIError(f"{stage}返回格式异常")
-                return payload
-            except (requests.Timeout, requests.ConnectionError) as exc:
-                print(f"⚠️ {stage}第 {attempt}/{attempts} 次失败：{type(exc).__name__}，耗时 {time.monotonic()-started:.1f}s")
-                if attempt == attempts:
-                    raise QuarkAPIError(f"{stage}网络失败（{type(exc).__name__}）") from exc
-                time.sleep(2 ** (attempt - 1) + random.uniform(0, 1))
-            except requests.RequestException as exc:
-                status = getattr(getattr(exc, "response", None), "status_code", None)
-                if method == "GET" and status in (429, 500, 502, 503, 504) and attempt < attempts:
-                    time.sleep(2 ** (attempt - 1) + random.uniform(0, 1))
-                    continue
-                raise QuarkAPIError(f"{stage}请求失败（HTTP {status or 'unknown'}）") from exc
-            except ValueError as exc:
-                raise QuarkAPIError(f"{stage}返回了无法解析的数据") from exc
-        raise QuarkAPIError(f"{stage}重试耗尽")
+    # 1. 查状态
+    info = call("GET", INFO_URL, params)
+    if info.get("code") != 0:
+        result["msg"] = f"查询失败 code={info.get('code')} msg={info.get('message')}"
+        return result
 
-    def get_growth_info(self) -> dict:
-        payload = self._request("GET", INFO_URL, params=self._params())
-        data = payload.get("data")
-        if not isinstance(data, dict):
-            raise QuarkAPIError(_api_error_message(payload, "获取成长信息失败"))
-        return data
+    d = info.get("data", {})
+    cs = d.get("cap_sign", {})
+    result["data"] = {
+        "total": d.get("total_capacity", 0),
+        "progress": cs.get("sign_progress", 0),
+        "target": cs.get("sign_target", 7),
+        "already_signed": bool(cs.get("sign_daily")),
+        "vip": bool(d.get("88VIP")),
+        "accumulated": (d.get("cap_composition") or {}).get("sign_reward", 0),
+    }
 
-    def get_growth_sign(self) -> int | float:
-        payload = self._request(
-            "POST",
-            SIGN_URL,
-            params=self._params(),
-            json={"sign_cyclic": True},
-        )
-        data = payload.get("data")
-        if not isinstance(data, dict) or "sign_daily_reward" not in data:
-            raise QuarkAPIError(_api_error_message(payload, "签到失败"))
-        return data["sign_daily_reward"]
+    if cs.get("sign_daily"):
+        result["ok"] = True
+        result["msg"] = f"今日已签到 +{fb(cs.get('sign_daily_reward',0))}，连签({cs.get('sign_progress')}/{cs.get('sign_target')})"
+        return result
 
-    def do_sign(self) -> str:
-        growth_info = self.get_growth_info()
-        cap_sign = growth_info.get("cap_sign")
-        if not isinstance(cap_sign, dict):
-            raise QuarkAPIError("成长信息中缺少 cap_sign 字段")
+    # 2. 执行签到
+    sign_res = call("POST", SIGN_URL, params, {"sign_cyclic": True}, retries=1)
+    msg = sign_res.get("message", "")
 
-        user = self.account["user"]
-        vip_label = "88VIP" if growth_info.get("88VIP") else "普通用户"
-        total_capacity = growth_info.get("total_capacity", 0)
-        composition = growth_info.get("cap_composition") or {}
-        accumulated = composition.get("sign_reward", 0)
-        progress = cap_sign.get("sign_progress", "?")
-        target = cap_sign.get("sign_target", "?")
+    if sign_res.get("code") == 0:
+        reward = sign_res.get("data", {}).get("sign_daily_reward", 0)
+        # 二次确认（拿到最新进度）
+        time.sleep(0.5)
+        info2 = call("GET", INFO_URL, params)
+        cs2 = (info2.get("data") or {}).get("cap_sign", {})
+        new_p = cs2.get("sign_progress", result["data"]["progress"] + 1)
+        result["ok"] = True
+        result["msg"] = f"签到成功 +{fb(reward)}，连签({new_p}/{cs2.get('sign_target', 7)})"
 
-        lines = [
-            f"{vip_label} {user}",
-            f"💾 网盘总容量：{self.convert_bytes(total_capacity)}，"
-            f"签到累计容量：{self.convert_bytes(accumulated)}",
-        ]
-
-        if cap_sign.get("sign_daily"):
-            reward = cap_sign.get("sign_daily_reward", 0)
-            lines.append(
-                f"✅ 今日已签到 +{self.convert_bytes(reward)}，"
-                f"连签进度（{progress}/{target}）"
-            )
+    elif sign_res.get("network_err"):
+        # POST 网络/超时失败 —— 复查 GET，防止"其实已经签上了"
+        print("  [!] POST 网络异常，复查 GET 确认服务端状态 ...")
+        time.sleep(1)
+        info2 = call("GET", INFO_URL, params)
+        cs2 = (info2.get("data") or {}).get("cap_sign", {})
+        if cs2.get("sign_daily"):
+            result["ok"] = True
+            result["msg"] = f"POST 网络异常但复查确认已签到，连签({cs2.get('sign_progress')}/{cs2.get('sign_target')})"
         else:
-            try:
-                reward = self.get_growth_sign()
-            except QuarkAPIError as exc:
-                if "网络失败" not in str(exc):
-                    raise
-                print("⚠️ POST 结果不确定，重新查询签到状态")
-                verified = self.get_growth_info().get("cap_sign")
-                if not isinstance(verified, dict) or not verified.get("sign_daily"):
-                    raise QuarkAPIError("未确认签到成功，等待定时补签") from exc
-                reward = verified.get("sign_daily_reward", 0)
-                lines.append("✅ 复查确认今日已签到")
-                return "\n".join(lines)
-            next_progress = progress + 1 if isinstance(progress, int) else "?"
-            lines.append(
-                f"✅ 签到成功 +{self.convert_bytes(reward)}，"
-                f"连签进度（{next_progress}/{target}）"
-            )
+            result["msg"] = f"POST 网络失败 + 复查未确认，等兜底定时补签 ({sign_res.get('message')})"
 
-        return "\n".join(lines)
+    elif "repeat" in msg or sign_res.get("code") in (400, 401):
+        result["ok"] = True
+        result["msg"] = f"服务端返回重复签到（今日已签）"
+
+    else:
+        result["msg"] = f"签到失败 code={sign_res.get('code')} msg={msg}"
+    return result
 
 
-def main(
-    cookie_value: str | None = None,
-    quark_factory: Callable[[dict[str, str]], Quark] | None = None,
-) -> int:
-    """Run every configured account and return a process-compatible exit code."""
+# ============================================================
+#  GitHub Actions Job Summary
+# ============================================================
+def write_summary(results: list, ok_count: int, fail_count: int) -> None:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return  # 不在 GitHub Actions 环境
 
-    print("----------夸克网盘开始签到----------")
-    if cookie_value is None:
-        cookie_value = os.getenv("COOKIE_QUARK")
-    quark_factory = quark_factory or Quark
+    now = (datetime.now(timezone(timedelta(hours=8)))).strftime('%Y-%m-%d %H:%M:%S')
+    lines = [
+        f"# 夸克网盘签到报告",
+        f"",
+        f"**执行时间**: {now}  ",
+        f"**结果**: ✅ 成功 {ok_count} / ❌ 失败 {fail_count} / 共 {len(results)} 个账号",
+        f"",
+        f"---",
+        f"",
+    ]
 
+    for r in results:
+        icon = "✅" if r["ok"] else "❌"
+        d = r["data"]
+        lines += [
+            f"### {icon} {r['user']}",
+            f"",
+        ]
+        if r["ok"] and d:
+            lines += [
+                f"- **状态**: {r['msg']}",
+                f"- **总容量**: {fb(d['total'])}",
+                f"- **累计签到容量**: {fb(d['accumulated'])}",
+                f"- **连签进度**: {d['progress']}/{d['target']}",
+                f"- **身份**: {'88VIP' if d['vip'] else '普通用户'}",
+            ]
+        else:
+            lines += [f"- **错误**: {r['msg']}"]
+        lines += [""]
+
+    with open(summary_path, "a", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+
+
+# ============================================================
+#  推送（可选）
+# ============================================================
+def push(msg: str) -> None:
+    # Server酱（Turbo + SendKey）
+    sckey = os.environ.get("SERVER_CHAN")
+    if sckey:
+        try:
+            url = f"https://sctapi.ftqq.com/{sckey}.send"
+            data = urllib.parse.urlencode({"title": "夸克签到", "desp": msg}, encoding="utf-8").encode("utf-8")
+            req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/x-www-form-urlencoded"})
+            urllib.request.urlopen(req, context=CTXP, timeout=10)
+            print("[push] Server酱 发送成功")
+        except Exception as e:
+            print(f"[push] Server酱 失败: {e}")
+
+    # PushPlus
+    pp = os.environ.get("PUSHPLUS")
+    if pp:
+        try:
+            url = "http://www.pushplus.plus/send"
+            data = json.dumps({"token": pp, "title": "夸克签到", "content": msg}).encode()
+            req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(req, context=CTXP, timeout=10)
+            print("[push] PushPlus 发送成功")
+        except Exception as e:
+            print(f"[push] PushPlus 失败: {e}")
+
+
+# ============================================================
+#  控制台输出
+# ============================================================
+def print_console(results: list, ok: int, fail: int) -> str:
+    now = (datetime.now(timezone(timedelta(hours=8)))).strftime('%Y-%m-%d %H:%M:%S')
+    sep = "=" * 55
+    parts = [f"\n{sep}", f" Quark Sign-In v2 - {now}", sep, f" 成功 {ok} / 失败 {fail} / 共 {len(results)} 个账号"]
+    for r in results:
+        icon = "+" if r["ok"] else "X"
+        d = r["data"]
+        parts += [f"", f" [{icon}] {r['user']}"]
+        if r["ok"] and d:
+            parts += [
+                f"     {r['msg']}",
+                f"     总容量: {fb(d['total'])}  连签: {d['progress']}/{d['target']}",
+            ]
+        else:
+            parts += [f"     {r['msg']}"]
+    parts += [sep, ""]
+    text = "\n".join(parts)
+    print(text)
+    return text
+
+
+# ============================================================
+#  Main
+# ============================================================
+def main() -> int:
+    # 解析账号（必须通过环境变量 COOKIE_QUARK 注入）
+    raw = os.environ.get("COOKIE_QUARK")
     try:
-        entries = split_account_entries(cookie_value)
-    except ConfigError as exc:
-        print(f"❌ {exc}")
+        accounts = split_entries(raw)
+    except ValueError as e:
+        print(f"[FATAL] {e}")
         return 2
 
-    print(f"✅ 检测到共 {len(entries)} 个夸克账号\n")
-    results: list[str] = []
-    failures = 0
+    print(f"[init] 检测到 {len(accounts)} 个账号")
 
-    for index, entry in enumerate(entries, start=1):
-        heading = f"🙍🏻‍♂️ 第 {index} 个账号"
+    results = []
+    for acct in accounts:
         try:
-            account = parse_account(entry, index)
-            result = quark_factory(account).do_sign()
-            results.append(f"{heading}\n{result}")
-        except (ConfigError, QuarkAPIError, KeyError, TypeError, ValueError) as exc:
-            failures += 1
-            results.append(f"{heading}\n❌ {exc}")
-        except Exception as exc:  # Keep later accounts running on unexpected errors.
-            failures += 1
-            results.append(f"{heading}\n❌ 未知错误：{type(exc).__name__}")
+            results.append(do_sign(acct))
+        except Exception as e:
+            results.append({"user": acct.get("user","?"), "ok": False, "msg": f"异常: {type(e).__name__}: {e}", "data": {}})
+        time.sleep(random.uniform(0.5, 1.5))  # 多账号随机间隔
 
-    summary = "\n\n".join(results)
-    send("夸克自动签到", summary)
-    print(
-        f"\n----------执行完毕：成功 {len(entries) - failures}，失败 {failures}----------"
-    )
-    return 1 if failures else 0
+    ok  = sum(1 for r in results if r["ok"])
+    fail = len(results) - ok
+
+    # 控制台
+    text = print_console(results, ok, fail)
+
+    # GitHub Summary
+    write_summary(results, ok, fail)
+
+    # 将夸克结果写入文件，供合并推送（由 WorkBuddy job 统一推送，避免重复推送）
+    quark_summary = {
+        "date": (datetime.now(timezone(timedelta(hours=8)))).strftime('%Y-%m-%d %H:%M:%S'),
+        "ok_count": ok,
+        "fail_count": fail,
+        "total": len(results),
+        "results": results,
+    }
+    with open("quark_result.json", "w", encoding="utf-8") as f:
+        json.dump(quark_summary, f, ensure_ascii=False)
+
+    return 0 if fail == 0 else 1
 
 
 if __name__ == "__main__":
