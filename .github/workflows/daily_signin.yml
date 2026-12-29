@@ -212,24 +212,35 @@ jobs:
               qk = {}
 
           # ---------- 构造夸克部分 ----------
+          def fmt_bytes(b):
+              try:
+                  b = float(b)
+              except Exception:
+                  return str(b)
+              for u in ("B", "KB", "MB", "GB", "TB", "PB"):
+                  if b < 1024:
+                      return f"{b:.2f} {u}"
+                  b /= 1024
+              return f"{b:.2f} PB"
+
           def qk_lines():
               lines = []
               date = qk.get("date", "")
-              ok_count = qk.get("ok_count", 0)
               fail_count = qk.get("fail_count", 0)
-              total = qk.get("total", 0)
               results = qk.get("results", [])
               lines.append(f"夸克网盘签到 — {date}")
               lines.append(f"整体状态：{'✅ 全部成功' if fail_count == 0 else '❌ 部分失败'}")
               for r in results:
                   user = r.get("user", "?")
-                  d = r.get("data", {})
+                  d = r.get("data", {}) or {}
                   icon = "✅" if r.get("ok") else "❌"
                   lines.append(f"【{user}】 {icon} {r.get('msg', '')}")
                   if r.get("ok") and d:
-                      lines.append(f"  总容量: {d.get('total', '?')}  累计签到容量: {d.get('accumulated', '?')}  连签: {d.get('progress', '?')}/{d.get('target', '?')}")
-                  if r.get("data", {}).get("vip"):
-                      lines.append(f"  身份: 88VIP")
+                      total = fmt_bytes(d.get("total", 0))
+                      accumulated = fmt_bytes(d.get("accumulated", 0))
+                      lines.append(f"  总容量: {total}  累计签到容量: {accumulated}  连签: {d.get('progress', '?')}/{d.get('target', '?')}")
+                  if d.get("vip"):
+                      lines.append("  身份: 88VIP")
               lines.append("")
               return lines
 
